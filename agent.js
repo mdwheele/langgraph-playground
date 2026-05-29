@@ -58,7 +58,7 @@ const llm = new ChatOpenAICompletions({
   temperature: 0.3,
   configuration: {
     baseURL: process.env.BASE_URL
-  },
+  }
 }).bindTools(tools)
 
 function getMessageText(message) {
@@ -103,6 +103,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(`${error.message}\n`)
+  process.stderr.write(`${error.stack}\n`)
   process.exitCode = 1
 })
