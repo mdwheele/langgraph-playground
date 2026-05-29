@@ -95,60 +95,6 @@ function createTools() {
   return [getCurrentTime, multiplyNumbers]
 }
 
-function parseToolArguments(rawArgs) {
-  const trimmedArgs = rawArgs.trim()
-
-  if (!trimmedArgs) {
-    return {}
-  }
-
-  try {
-    return JSON.parse(trimmedArgs)
-  } catch {
-    const normalizedArgs = trimmedArgs
-      .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3')
-      .replace(/'/g, '"')
-
-    return JSON.parse(normalizedArgs)
-  }
-}
-
-function normalizeToolCallingResponse(response) {
-  if (response.tool_calls?.length > 0 || typeof response.content !== "string") {
-    return response
-  }
-
-  const toolCallMatches = [...response.content.matchAll(/<\|tool_call>(.*?)<tool_call\|>/g)]
-
-  if (toolCallMatches.length === 0) {
-    return response
-  }
-
-  const toolCalls = toolCallMatches.map((match, index) => {
-    const toolCall = match[1].trim()
-    const parsedMatch = toolCall.match(/^call:([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*\})$/s)
-
-    if (!parsedMatch) {
-      throw new Error(`Unsupported tool call format: ${toolCall}`)
-    }
-
-    return {
-      id: `call_${index}_${parsedMatch[1]}`,
-      name: parsedMatch[1],
-      args: parseToolArguments(parsedMatch[2]),
-      type: "tool_call",
-    }
-  })
-
-  return new AIMessage({
-    content: "",
-    tool_calls: toolCalls,
-    additional_kwargs: response.additional_kwargs,
-    response_metadata: response.response_metadata,
-    id: response.id,
-  })
-}
-
 function getMessageText(message) {
   if (typeof message.content !== "string") {
     return JSON.stringify(message.content, null, 2)
@@ -173,7 +119,7 @@ function createAgent() {
         ...state.messages,
       ])
 
-      return { messages: [normalizeToolCallingResponse(response)] }
+      return { messages: [response] }
     })
     .addNode("tools", new ToolNode(tools))
     .addEdge(START, "agent")
