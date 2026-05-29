@@ -8,49 +8,8 @@ const { z } = require("zod")
 
 dotenv.config({ quiet: true })
 
-function getAgentConfig() {
-  const providerName = process.env.PROVIDER_NAME
-  const apiKey = process.env.API_KEY
-  const model = process.env.MODEL
-  const baseURL = process.env.BASE_URL
-  
-  if (!apiKey) {
-    throw new Error(
-      "Set API_KEY before running the agent.",
-    )
-  }
-
-  if (!baseURL) {
-    throw new Error(
-      "Set BASE_URL before running the agent.",
-    )
-  }
-
-  return {
-    apiKey,
-    model,
-    baseURL,
-    providerName
-  }
-}
-
-function createModel() {
-  const config = getAgentConfig()
-
-  // Nutanix Enterprise AI accepted raw chat.completions requests in testing,
-  // while LangChain's newer OpenAI responses/custom-tools path returned 400.
-  return new ChatOpenAICompletions({
-    apiKey: config.apiKey,
-    model: config.model,
-    temperature: 0.3,
-    configuration: {
-      baseURL: config.baseURL
-    },
-  })
-}
-
-function createTools() {
-  const getCurrentTime = tool(
+const tools = [
+  tool(
     async ({ timeZone }) => {
       const now = new Date()
       const resolvedTimeZone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -72,9 +31,9 @@ function createTools() {
         timeZone: z.string().optional().describe("Optional IANA timezone like America/New_York."),
       }),
     },
-  )
+  ),
 
-  const multiplyNumbers = tool(
+  tool(
     async ({ a, b }) => {
       return JSON.stringify({
         a,
@@ -91,9 +50,16 @@ function createTools() {
       }),
     },
   )
+]
 
-  return [getCurrentTime, multiplyNumbers]
-}
+const llm = new ChatOpenAICompletions({
+  apiKey: process.env.API_KEY,
+  model: process.env.MODEL,
+  temperature: 0.3,
+  configuration: {
+    baseURL: process.env.BASE_URL
+  },
+}).bindTools(tools)
 
 function getMessageText(message) {
   if (typeof message.content !== "string") {
@@ -103,43 +69,20 @@ function getMessageText(message) {
   return message.content.replace(/<\|channel>[^\n]*\n<channel\|>/g, "").trim()
 }
 
-function createAgent() {
-  const config = getAgentConfig()
-  const tools = createTools()
-  const model = createModel().bindTools(tools)
+const agent = new StateGraph(MessagesAnnotation)
+  .addNode("agent", async (state) => {
+    const response = await llm.invoke([
+      new SystemMessage("You are a simple LangGraph agent for Nutanix Enterprise AI inferencing."),
+      ...state.messages,
+    ])
 
-  return new StateGraph(MessagesAnnotation)
-    .addNode("agent", async (state) => {
-      const response = await model.invoke([
-        new SystemMessage([
-          "You are a simple LangGraph agent for Nutanix Enterprise AI inferencing.",
-          `You are using the provider named ${config.providerName}.`,
-          "Keep answers concise.",
-        ].join(" ")),
-        ...state.messages,
-      ])
-
-      return { messages: [response] }
-    })
-    .addNode("tools", new ToolNode(tools))
-    .addEdge(START, "agent")
-    .addConditionalEdges("agent", toolsCondition, ["tools", END])
-    .addEdge("tools", "agent")
-    .compile()
-}
-
-async function runAgent(userMessage) {
-  const agent = createAgent()
-  const result = await agent.invoke({
-    messages: [new HumanMessage(userMessage)],
+    return { messages: [response] }
   })
-  const finalMessage = result.messages[result.messages.length - 1]
-
-  return {
-    result,
-    output: getMessageText(finalMessage),
-  }
-}
+  .addNode("tools", new ToolNode(tools))
+  .addEdge(START, "agent")
+  .addConditionalEdges("agent", toolsCondition, ["tools", END])
+  .addEdge("tools", "agent")
+  .compile()
 
 async function main() {
   const prompt = process.argv.slice(2).join(" ").trim()
@@ -150,21 +93,16 @@ async function main() {
     )
   }
 
-  const { output } = await runAgent(prompt)
-  process.stdout.write(`${output}\n`)
-}
-
-module.exports = {
-  createAgent,
-  createModel,
-  createTools,
-  getAgentConfig,
-  runAgent,
-}
-
-if (require.main === module) {
-  main().catch((error) => {
-    process.stderr.write(`${error.message}\n`)
-    process.exitCode = 1
+  const result = await agent.invoke({
+    messages: [new HumanMessage(prompt)],
   })
+
+  const lastMessage = result.messages[result.messages.length - 1]
+
+  process.stdout.write(`${getMessageText(lastMessage)}\n`)
 }
+
+main().catch((error) => {
+  process.stderr.write(`${error.message}\n`)
+  process.exitCode = 1
+})
